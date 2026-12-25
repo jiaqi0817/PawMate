@@ -4,6 +4,14 @@
 
 **PawMate** is a native desktop companion for macOS and Windows. Pick one of 14 looks, preview its moves and apply it to your desktop. Your pointer stays usable. The app runs offline without an account.
 
+### 下载内测版 · Download 0.18.0
+
+**[Windows 10 / 11 · x64 下载安装包](https://github.com/jiaqi0817/PawMate/releases/download/v0.18.0/PawMate-0.18.0-Windows-x64-Setup.exe)**　｜　**[macOS 14+ · Apple 芯片下载 DMG](https://github.com/jiaqi0817/PawMate/releases/download/v0.18.0/PawMate-0.18.0-macOS-arm64.dmg)**
+
+[安装说明与测试范围](https://github.com/jiaqi0817/PawMate/releases/tag/v0.18.0) · [SHA-256 校验值](https://github.com/jiaqi0817/PawMate/releases/download/v0.18.0/SHA256SUMS.txt)
+
+Windows 版尚未签名，Mac 版采用本地签名、尚未公证。系统可能提示或阻止打开，请保留系统安全保护。
+
 ![伙伴中心中的小熊猫和八张可选伙伴卡片](artwork/gallery.png)
 
 ## 和它互动
