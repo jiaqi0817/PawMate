@@ -1,0 +1,730 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// Actor coordinates: +X toward the nose, +Y across the shoulders, +Z up.
+// All coordinates are in hundredths of the square companion canvas.
+struct Input { float4 motion, action, follow, style; };
+struct Limb { float3 shoulder, knee, ankle, toe; float stance, bank; };
+struct Pet {
+    float dog, h, sprint, t, gait, pace, sleep, shut, smile, phase, sleepTime;
+    float3 head, chest, rump, tail[9];
+    float nod, pitch, ear, earTilt, paws, play, bank, tilt, sway, rear, chestTurn, look, faceDir;
+    Limb foot[4];
+};
+float2 rot(float2 v,float a) {
+    float c=cos(a),s=sin(a); return float2(c*v.x-s*v.y,s*v.x+c*v.y);
+}
+float soft(float a,float b,float k) {
+    float h=max(0.f,k-abs(a-b));return min(a,b)-h*h*(0.25f/k);
+}
+float egg(float3 p,float3 r) {
+    float3 q=p/r;float l=length(q);
+    return (l-1.f)*l/max(0.0001f,length(q/r));
+}
+float tube(float3 p,float3 a,float3 b,float r1,float r2) {
+    float3 ab=b-a;
+    float u=saturate(dot(p-a,ab)/max(0.001f,dot(ab,ab)));
+    return length(p-a-u*ab)-mix(r1,r2,u);
+}
+void shape(thread float2& hit,float d,float mat) {
+    if(d<hit.x) hit=float2(d,mat);
+}
+void joinShape(thread float2& hit,float d,float mat,float k) {
+    if(d<hit.x)hit.y=mat;
+    hit.x=soft(hit.x,d,k);
+}
+// The shoulders lead, the pelvis follows. Use a short dwell on the back,
+// with zero angular velocity in the crouch and at the end of recovery.
+float bankAt(float k) {
+    float f=smoothstep(0.08f,0.91f,k);
+    return 6.2831853f*f+0.49f*sin(6.2831853f*f);
+}
+float3 banked(float3 v,float a) {v.yz=rot(v.yz,a);return v;}
+float arc(float x,float c,float width) {
+    float d=(x-c)/width;return exp(-d*d);
+}
+Pet rig(constant Input& ctl, float4 steering, float4 detail, float4 pounce) {
+    Pet a;
+    float t=ctl.motion.w, g=ctl.motion.z*6.2831853f;
+    float k=ctl.action.z;
+    float play=ctl.follow.z;
+    float nap=ctl.action.w*(1-play);
+    // Double click: compress, pivot on planted hind feet, then throw BOTH
+    // wrists out ahead of the nose. Shoulders absorb the blow after contact.
+    float uP=pounce.x;
+    float power=pounce.y*(1-play)*(1-nap)*smoothstep(0.f,0.05f,uP)*(1-smoothstep(0.91f,1.f,uP));
+    float driveP=power*smoothstep(0.f,0.081f,uP)*(1-smoothstep(0.67f,0.97f,uP));
+    float coil=power*smoothstep(0.f,0.054f,uP)*(1-smoothstep(0.054f,0.141f,uP));
+    float stand=power*smoothstep(0.052f,0.201f,uP)*(1-smoothstep(0.225f,0.342f,uP));
+    float fling=power*smoothstep(0.219f,0.32f,uP)*(1-smoothstep(0.523f,0.888f,uP));
+    float down=power*smoothstep(0.244f,0.362f,uP)*(1-smoothstep(0.50f,0.867f,uP));
+    float rebound=power*arc(uP,0.442f,0.055f);
+    float recover=power*arc(uP,0.816f,0.063f);
+    float adjustment=(1.f-nap)*(1.f-play)*(1.f-ctl.action.x)*(1-driveP);
+    float settle=detail.z*adjustment, lagLoad=detail.w*adjustment;
+    float lead=steering.x*adjustment;
+    float bankTurn=steering.y*adjustment;
+    float pivot=steering.z*adjustment;
+    float turn=ctl.motion.x;
+    float dir=cos(ctl.style.z)>=0?1.f:-1.f;
+    float dog=ctl.style.x;
+    float wristReach=ctl.action.x*(1-play);
+    float v=ctl.motion.y*(1-play)*(1-driveP), h=wristReach*(1-driveP);
+    float back=smoothstep(0.21f,0.46f,k)*(1-smoothstep(0.55f,0.79f,k));
+    a.play=play;
+    a.chestTurn=dir*bankAt(k+0.018f);
+    a.rear=dir*bankAt(k-0.030f);
+    a.bank=dir*bankAt(k+0.045f);
+    a.sway=dir*play*(6.4f*sin(6.2831853f*k)-1.6f*sin(12.56637f*k));
+    a.look=sin(t*1.33f+0.23f)*0.18f*(1-v)+0.47f*v+0.36f*h;
+    a.faceDir=dir;
+    // Walking and galloping have distinct contact patterns. A walk has four
+    // successive footfalls, while a gallop has a gathered and an extended pose.
+    float b=smoothstep(0.36f,0.96f,v), run=b*(1-h);
+    float enabled=smoothstep(0.004f,0.129f,v);
+    float walking=max(enabled,pivot)*(1.f-b)*(1.f-nap)*(1.f-play);
+    // On a hard stop, don't re-lift all four feet as the run blends into a walk.
+    walking*=1.f-0.68f*smoothstep(0.08f,0.51f,settle);
+    float load=walking*(1.f-h);
+    float lengthStep=100.f*ctl.style.w;
+    float shoulderWave=cos(g-1.02f);
+    float hipWave=cos(g+0.60f);
+    float walkBob=cos(g*2.f-1.83f);
+    float walkWeight=load*(0.75f+0.25f*smoothstep(0.15f,0.34f,v))*(1.f-0.53f*pivot);
+
+    float u=1-nap;
+    float air=pow(0.5f+0.5f*cos(g+0.22f),2.f)*run*(5.4f-dog*1.5f);
+    float hop=sin(2*g-0.4f)*run*(0.8f+dog*0.55f);
+    float breath=cos(2.55f*t)*0.42f;
+    a.t=t;a.h=h;a.gait=g;a.dog=dog;a.pace=v;a.sprint=run;a.sleep=nap;
+    // The pelvis settles first, then paws and chin. Use elapsed sleep time
+    // for the breath and ear twitch so the wake can reverse from any pose.
+    a.sleepTime=steering.w;
+    float lower=smoothstep(0.02f,0.66f,nap);
+    float fold=smoothstep(0.14f,0.76f,nap);
+    float rest=smoothstep(0.30f,0.94f,nap);
+    float theta=steering.w*(2.12f+dog*0.28f);
+    float inhale=sin(theta+0.14f*sin(theta));
+    float exhale=sin(theta-0.34f+0.14f*sin(theta-0.34f));
+    a.shut=max(smoothstep(0.15f,0.79f,nap),(1.f-nap)*(1-smoothstep(0.013f,0.102f,abs(fmod(t,3.7f)-1.53f))));
+    a.smile=dog*(0.015f+0.985f*smoothstep(0.17f,0.66f,v))*u;
+    a.smile=mix(a.smile,dog*(0.4f+0.45f*back),play);
+    a.shut=mix(a.shut,saturate(1.16f*arc(k,0.24f,0.068f)+1.14f*arc(k,0.74f,0.073f)),play);
+    a.phase=ctl.action.z;
+    float bounce=air+hop;
+    a.rump=mix(float3(-14.4f-1.4f*cos(g)*run,0,21.9f+air+hop*0.48f+breath*0.6f),
+               float3(-11,-dir*2.2f,14.1f+0.91f*inhale),lower);
+    a.chest=mix(float3(10.9f+1.6f*cos(g)*run,0,23.1f+bounce+breath-4.5f*h),
+                float3(5,-dir,13.3f+1.24f*inhale),fold);
+    a.head=mix(float3(16.4f+3.1f*run+1.15f*h,0,37.1f-1.2f*dog+bounce+breath-4.4f*run-5.f*h),
+               float3(12.8f,dir*6.55f,21.1f+0.85f*exhale),rest);
+    a.head.z+=1.36f*(lower-rest);
+    // Transfer load towards the shoulders under braking, then recover
+    // as the head, ears and tip of the tail catch up a fraction later.
+    a.rump.z+=1.84f*min(0.f,settle);
+    a.chest.z-=2.78f*max(0.f,settle);
+    a.head.x+=1.8f*settle;
+    a.head.z+=1.24f*lagLoad-3.34f*max(0.f,settle);
+    // Weight passes diagonally across the spine. The shoulders rise with the
+    // supporting forefoot, the hips lead the next step and the head follows.
+    a.chest+=walkWeight*float3(0.52f*sin(g*2.f-1.f),1.38f*shoulderWave,1.38f*walkBob+0.5f);
+    a.rump+=walkWeight*float3(-0.43f*sin(2.f*g),1.48f*hipWave,-1.04f*walkBob+0.52f);
+    a.head+=walkWeight*float3(1.65f+0.81f*sin(2*g-1.f),1.26f*cos(g-1.45f),
+                          (1.17f+0.54f*dog)*cos(2*g-2.46f)-0.76f);
+    a.nod=dir*(1.05f*nap+0.014f*rest*exhale)+(0.041f*cos(t*1.6f)*(1-v)+cos(ctl.motion.x)*(0.28f-0.09f*run))*u;
+    a.pitch=mix(-0.06f+0.043f*sin(g-0.35f)*v+0.03f*sin(1.6f*t)-0.17f*h+0.09f*sin(ctl.motion.x),0.02f,nap);
+    a.pitch+=0.06f*lagLoad-0.11f*settle+0.021f*rest*exhale;
+    a.ear=0.8f*sin(g-0.47f)*v+0.62f*lagLoad-0.42f*settle;
+    a.earTilt=0.29f*run+0.11f*sin(g-1.2f)*v+0.22f*nap;
+    a.paws=ctl.follow.w;
+    float curiosity=(0.38f+0.62f*arc(fmod(t,5.7f),1.63f,0.6f))*(1-v)*(1-h)*u;
+    a.tilt=(0.18f*sin(1.43f*t)+0.046f)*curiosity*(1-play);
+    a.nod+=0.095f*curiosity*cos(1.56f*t)*(1-walking);
+    a.nod+=walkWeight*(0.044f*sin(g-1.12f)-0.055f*cos(turn));
+    a.tilt=mix(a.tilt,0.062f*cos(g-0.67f),walkWeight);
+    a.pitch+=walkWeight*(0.052f*sin(2*g-1.49f)-0.021f);
+    a.ear+=walkWeight*(0.44f+dog*0.22f)*cos(2*g-3.42f);
+    a.earTilt+=0.056f*walkWeight*sin(g-1.13f);
+    a.pitch+=0.063f*curiosity*sin(t*1.94f);
+    // Lead with the gaze, bend through the shoulders, and leave the hips
+    // behind for a beat. The body centre stays over the supporting feet.
+    a.nod+=lead*0.78f;
+    a.tilt-=bankTurn*0.112f;
+    a.tilt+=dir*rest*(0.112f+0.016f*exhale);
+    a.head.y+=lead*7.2f;
+    a.head.z-=1.85f*abs(bankTurn);
+    a.head.x-=1.2f*abs(lead);
+    a.chest.y+=1.95f*bankTurn;
+    a.chest.z-=1.15f*abs(bankTurn);
+    a.rump.y+=1.72f*bankTurn;
+    a.pitch-=0.041f*abs(bankTurn);
+    float landing=arc(k,0.88f,0.052f);
+    float recoil=arc(k,0.938f,0.036f);
+    a.chest.z+=play*(-2.1f*landing+2.7f*recoil);
+    float headH=19.6f+1.35f*abs(sin(a.bank))+back*(dog>0.5f?0.65f:2.95f);
+    a.chest=mix(a.chest,float3(6.4f-2.2f*back,a.sway,13.25f+1.1f*back),play);
+    a.rump=mix(a.rump,float3(-12.5f+2.45f*back,a.sway+2.f*dir*sin(6.2831853f*k),13.5f+0.55f*back),play);
+    a.head=mix(a.head,float3(20.7f-1.45f*back,a.sway-2.3f*sin(a.bank),headH+2.3f*recoil),play);
+    a.nod=mix(a.nod,dir*0.46f*cos(a.bank)+0.30f*sin(a.bank),play);
+    a.pitch=mix(a.pitch,-0.16f+0.22f*cos(a.bank)-0.28f*dir*sin(a.bank),play);
+    a.ear+=play*(1.43f*sin(a.bank+0.68f)+1.4f*recoil);
+    a.earTilt+=play*(0.2f+0.68f*back);
+    // First contact: the hind feet stay planted, both wrists flex in unison.
+    // Pass this pose into either strike without playing a preliminary swat.
+    float ready=(1.f-play)*(1.f-nap)*(1.f-h)*(1.f-power*smoothstep(0.045f,0.14f,uP));
+    // The first press already compressed the shoulders. Blend directly into
+    // lift instead of dipping a second time on a slower pair of clicks.
+    coil*=1.f-0.88f*max(wristReach,max(pounce.z,pounce.w));
+    float dip=pounce.z*ready, gather=pounce.w*ready;
+    a.rump.xz+=float2(-0.7f*dip-1.5f*gather,-1.05f*dip-0.85f*gather);
+    a.chest.xz+=float2(1.6f*dip-1.8f*gather,-3.45f*dip+4.6f*gather);
+    a.head.xz+=float2(2.4f*dip-2.3f*gather,-4.45f*dip+2.6f*gather);
+    a.pitch+=-0.15f*dip+0.054f*gather;
+    a.look+=0.42f*dip+0.23f*gather;
+    a.ear+=0.74f*dip+0.38f*gather;
+    a.earTilt+=0.14f*dip-0.065f*gather;
+    if (power>0.f) {
+        a.rump+=float3(-2.1f*coil-2.5f*stand+2.5f*down,0,-2.65f*coil+1.8f*stand+1.6f*down);
+        a.chest+=float3(-3.8f*coil-10.2f*stand+4.8f*down,0,-4.0f*coil+12.25f*stand-9.3f*down+1.85f*rebound);
+        a.head+=float3(-4.3f*coil-15.8f*stand+4.65f*down,0,-3.9f*coil+4.25f*stand-12.95f*down+2.0f*rebound+1.04f*recover);
+        // The far ear projects higher on a rear three-quarter view.
+        a.head.z-=1.95f*stand*smoothstep(0.f,0.57f,-sin(turn));
+        a.nod+=dir*(0.27f*stand-0.10f*down);
+        a.pitch+=0.065f*stand-0.28f*down+0.045f*rebound;
+        a.earTilt+=0.40f*stand+0.34f*down;
+        a.ear+=0.70f*stand-1.02f*power*arc(uP,0.39f,0.05f)+0.60f*power*arc(uP,0.49f,0.059f);
+        a.look+=0.40f*stand;
+        a.shut=mix(a.shut,0.59f*arc(uP,0.352f,0.048f),driveP);
+    }
+    for(int i=0;i<4;i++) {
+        const bool fore=i<2;
+        float side=(i%2==0 ? 1.f:-1.f);
+        float phi=g+(fore ? 0.f:3.141593f)+side*(0.60f+0.12f*dog);
+        // The same-side hind paw precedes its forepaw by about a quarter cycle.
+        // Contact is linear in distance. During recovery the paw folds, arcs
+        // over the ground and reaches ahead, with C1 continuity at both ends.
+        float footPhase=fract(ctl.motion.z+(fore ? 0.12f:0.36f)+(side>0?0.f:0.5f));
+        const float supportTime=0.568f;
+        float swing=saturate((footPhase-supportTime)/(1.f-supportTime));
+        float curve=swing*swing*(3.f-2.f*swing);
+        float arcHeight=16.f*swing*swing*(1.f-swing)*(1.f-swing);
+        float walkX=lengthStep*(0.5f*supportTime-footPhase+curve);
+        float liftRun=max(0.f,-sin(phi));
+        liftRun*=smoothstep(0.f,0.32f,liftRun);
+        float reachRun=(17.05f-1.3f*dog)*cos(phi);
+        float lift=arcHeight*walking+b*liftRun;
+        // Pivot in short steps: the outside paw traces a longer arc.
+        // Offset the planted paw against the body rotation until toe-off.
+        float driveArc=(0.5f*supportTime-footPhase+curve)*bankTurn*(1.15f+0.63f*pivot);
+        float reach=walkX*walking*(1.f-0.84f*pivot)+reachRun*b;
+        float press=fore ? (ctl.follow.w==2 || i==int(ctl.follow.w) ? wristReach:ctl.action.y):0.f;
+        float lateral=side*(fore ? 7.15f:7.75f);
+        float drive=walking*cos(6.2831853f*(footPhase+0.006f));
+        float3 top=(fore ? a.chest:a.rump)+float3(2.65f*drive,lateral,-0.65f+walkWeight*(fore ? 0.85f:-0.66f)*side*shoulderWave);
+        float x=(fore ? 13.25f:-15.6f)+reach+walking*(fore ? 1.45f:-1.10f);
+        // Root rises through the leap. The paw stays on the floor during support.
+        float support=smoothstep(0.56f,0.86f,sin(phi));
+        float walkZ=arcHeight*(fore ? 7.12f+dog*0.74f:5.9f)*(1.15f-0.28f*swing);
+        float height=4.03f+walking*walkZ+liftRun*b*7.25f+air*0.92f*(1-support);
+        float3 toe=float3(x,lateral+0.7f*side*lift,height);
+        toe.xy+=float2(-lateral,(fore ? 12.f:-12.f))*driveArc*(1.f-0.82f*b);
+        toe.z+=arcHeight*pivot*(1.f-walking)*4.1f;
+        float3 wrist=float3(3.7f*dip+8.1f*gather,side*(0.62f*dip+1.85f*gather),7.25f*gather);
+        if(fore) toe+=wrist;
+        toe=mix(toe,float3(39.4f-2.4f*max(0.f,-side),side*5.1f,4.0f+4.0f*sin(press*3.14f)),press);
+        float stage=side*dir;
+        float bend=fore ? smoothstep(0.13f+0.09f*stage,0.65f+0.09f*stage,nap):lower;
+        float3 paws=float3(19.3f+stage*5.45f+dog*2.8f,dir*(23.f-stage*1.8f-dog*0.8f),4.18f);
+        toe=mix(toe,fore ? paws:float3(-6,side*5,4),bend);
+        toe.z+=(fore?10.2f:5.8f)*bend*(1.f-bend);
+        // Hands gather under the chin, turn outwards, then unfurl along
+        // curved paths. Contact stays fixed while the chest springs back.
+        float raised=0.f, landed=0.f;
+        if(fore && power>0.f) {
+            raised=smoothstep(0.048f,0.207f+side*0.009f,uP);
+            landed=smoothstep(0.219f,0.32f,uP);
+            float travel=smoothstep(0.206f,0.32f,uP);
+            float pull=smoothstep(0.524f+0.026f*side,0.894f+0.025f*side,uP);
+            // For a double click lift directly from the extended paw. Going
+            // via the neutral foot here would create a second, separate tap.
+            float3 base=press>0.f ? toe : float3(13.25f,side*7.15f,4.03f)+wrist;
+            float3 hand=mix(base,float3(27.3f,side*11.9f,33.88f),raised);
+            hand.x=mix(hand.x,38.9f+side*dir*0.56f,travel);
+            hand.y=mix(hand.y,side*6.95f,landed);
+            hand.z=mix(hand.z,4.06f,landed)+side*1.21f*raised*(1-landed);
+            hand.z+=4.f*sin(3.14159265f*landed);
+            toe=mix(toe,hand,power*(1-pull));
+            toe.z+=power*5.25f*sin(3.14159265f*pull);
+        }
+        float3 elbow, ankle;
+        if(fore) {
+            elbow=mix(top,toe,0.47f)+float3(-3.5f-1.6f*lift,0,-0.12f-1.8f*press);
+            ankle=mix(elbow,toe,0.67f)+float3(-1.0f,0,-1.45f);
+            elbow.x-=1.35f*dip+1.8f*gather;
+            ankle.z+=0.60f*dip+1.25f*gather;
+            if(power>0.f) {
+                float scoop=power*raised*(1-landed);
+                elbow.x+=3.82f*scoop+2.75f*fling;
+                elbow.y+=side*(4.85f*scoop+1.05f*fling);
+                elbow.z-=9.1f*scoop+1.8f*fling;
+                ankle.x+=scoop*0.86f+1.70f*fling;
+                ankle.y+=side*3.15f*scoop;
+                ankle.z+=0.6f*fling-1.18f*scoop;
+            }
+        } else {
+            elbow=mix(top,toe,0.38f)+float3(4.1f+2.0f*lift,0,-0.1f);
+            ankle=mix(top,toe,0.75f)+float3(-3.4f-1.8f*lift,0,0.5f);
+        }
+        float curl=walking*arcHeight*(1.f-press);
+        if(fore) {
+            elbow.x-=1.4f*curl;
+            elbow.z+=1.35f*curl;
+            ankle.x+=curl*(4.9f*swing-1.3f);
+            ankle.z+=curl*1.88f;
+        } else {
+            elbow.x+=1.22f*curl;
+            ankle.x-=1.46f*curl;
+            ankle.z+=0.92f*curl;
+        }
+        float bank=fore ? a.chestTurn:a.rear;
+        if(play>0.f) {
+            float3 pivot=fore ? a.chest:a.rump;
+            float accent=sin((k*2.f+0.12f)*6.2831853f+side*1.4f+(fore?0.f:1.57f));
+            float kick=back*accent;
+            float into=smoothstep(0.14f,0.34f,k)*(1-smoothstep(0.69f,0.87f,k));
+            float forward=fore ? 12.1f-10.f*into+2.0f*kick:5.f-4.f*into-2.2f*kick;
+            float lengthDown=10.1f+into*(8.9f+3.1f*kick);
+            float3 joint=float3(0.f,lateral,-0.45f);
+            float3 distal=float3(forward,lateral+side*(into*1.7f+1.2f*kick),-lengthDown);
+            float3 mid=mix(joint,distal,0.52f)+float3(fore?-4.1f:3.45f,side*1.2f,-1.5f);
+            float3 wrist=mix(mid,distal,0.61f)+float3(fore?0.4f:-2.8f,0,-1.3f);
+            // A paw tucked against the ground folds at the wrist instead of
+            // passing through the floor. Each paw has a different kick phase.
+            float3 ball=pivot+banked(distal,bank);
+            ball.z=-soft(-ball.z,-4.06f,1.3f);
+            top=mix(top,pivot+banked(joint,bank),play);
+            elbow=mix(elbow,pivot+banked(mid,bank),play);
+            ankle=mix(ankle,pivot+banked(wrist,bank),play);
+            toe=mix(toe,ball,play);
+            elbow.z=-soft(-elbow.z,fore?-4.45f:-5.9f,1.f);
+            ankle.z=-soft(-ankle.z,-3.6f,1.f);
+        }
+        a.foot[i]={top,elbow,ankle,toe,press,bank};
+    }
+    // Tail motion travels down the spine with a phase lag. Distance drives
+    // the walk wave. At speed the tail streams back and flicks up on push-off.
+    float r=ctl.follow.x*(1-h*0.65f)*(1-play)*(1-driveP);
+    float lag=sin(t)*1.13f+3.6f*lagLoad+bankTurn*6.0f+clamp(sin(turn)*(cos(turn)-ctl.follow.y)*6.f,-6.f,6.f);
+    float meander=mix((2.4f+dog)*sin(t*1.46f), (4.55f+1.44f*dog)*sin(g-1.52f),walking);
+    float wag=lag+mix(meander,(8.45f+2.16f*dog)*sin(g-1.86f),r);
+    float walkLift=walking*sin(g-1.22f)*2.34f;
+    float flick=sin(g-1.92f);
+    float rise=air*0.63f;
+    a.tail[0]=a.rump+float3(-6,0,3.4f);
+    a.tail[1]=mix(float3(-29,0.17f*wag,30+0.2f*walkLift+air+r*(1.9f*sin(g-0.26f)-1.5f)),float3(-35,0,14+0.6f*inhale),smoothstep(0.10f,0.72f,nap));
+    a.tail[2]=mix(float3(-36,0.41f*wag+r*3.55f*sin(g-0.74f),
+                    39.f+walkLift*0.54f+rise-3.6f*dog+r*(4.3f*sin(g-0.72f)-9.f)),float3(-32.2f,dir*18.6f,7.2f),smoothstep(0.15f,0.84f,nap));
+    a.tail[3]=mix(float3(-37.1f-1.5f*r+3.7f*dog,0.78f*wag+r*2.74f*sin(g-1.26f),
+                    53.f+walkLift*0.85f+rise-4.1f*dog+r*(7.f*sin(g-1.32f)-19.6f+5.f*dog)),float3(-9,dir*22.8f,5.9f),smoothstep(0.23f,0.92f,nap));
+    float tailX=mix(-23.9f+dog*5.15f+walking*2.12f*sin(g-1.6f),-40.6f+4.6f*dog+1.08f*flick,r);
+    float tailZ=54.5f+4.25f*lagLoad+walkLift+rise-9.61f*dog+r*(9.3f*flick-22.7f+9.3f*dog);
+    float twitch=arc(fmod(steering.w,5.31f),3.82f,0.19f);
+    float3 curled=float3(3.3f-6.1f*dog+1.4f*exhale,dir*(22.6f+1.1f*inhale),4.7f+1.6f*dog+2.9f*twitch);
+    a.tail[4]=mix(float3(tailX,1.13f*wag,tailZ),curled,smoothstep(0.33f,0.996f,nap));
+    float trail=bankAt(k-0.082f);
+    float sweep=dir*(9.f*sin(trail-0.4f)+4.5f*sin(2*trail+0.2f));
+    a.tail[3].x-=1.55f*dip;
+    a.tail[4].xz+=float2(-3.65f*dip+1.9f*gather,-1.8f*dip+1.1f*gather);
+    a.tail[0]=mix(a.tail[0],a.rump+banked(float3(-6.8f,0,3.2f),a.rear),play);
+    a.tail[1]=mix(a.tail[1],float3(-24,a.sway+0.3f*sweep,12.f+2.1f*cos(trail)),play);
+    a.tail[2]=mix(a.tail[2],float3(-34,a.sway+sweep*0.65f,7.7f+2.2f*cos(trail)),play);
+    a.tail[3]=mix(a.tail[3],float3(-40+4*dog,a.sway+sweep,7.1f+1.2f*cos(trail)),play);
+    a.tail[4]=mix(a.tail[4],float3(-35+3*dog,a.sway+sweep+dir*3.3f,11.f+4.4f*cos(trail)),play);
+    if(power>0.f) {
+        float sweepBack=power*smoothstep(0.09f,0.262f,uP)*(1-smoothstep(0.26f,0.44f,uP));
+        float plume=power*smoothstep(0.286f,0.468f,uP)*(1-smoothstep(0.50f,0.985f,uP));
+        a.tail[1].xz+=float2(-3.1f*stand,2.2f*down);
+        a.tail[2].xz+=float2(-2.9f*sweepBack,3.8f*plume);
+        a.tail[3].xz+=float2(-2.65f*sweepBack+1.75f*plume,-5.4f*sweepBack+5.6f*plume);
+        a.tail[4].xz+=float2(-9.8f*sweepBack+7.6f*plume,-9.0f*sweepBack+5.4f*plume);
+    }
+    // Subdivide a continuous quartic tail, leaving the base attached to the hips.
+    float3 t0=a.tail[0],t1=a.tail[1],t2=a.tail[2],t3=a.tail[3],t4=a.tail[4];
+    for(int i=1;i<=8;i++){
+        float f=i*0.125f,e=1.f-f;
+        a.tail[i]=e*e*e*e*t0+4*e*e*e*f*t1+6*e*e*f*f*t2+4*e*f*f*f*t3+f*f*f*f*t4;
+    }
+    return a;
+}
+float3 headSpace(float3 p,thread const Pet &a) {
+    float3 q=p-a.head;
+    q.yz=rot(q.yz,-a.bank-a.tilt);
+    q.xy=rot(q.xy,-a.nod);
+    q.xz=rot(q.xz,-a.pitch);
+    q.yz=rot(q.yz,-0.18f*a.sleep);
+    return q;
+}
+float3 earSpace(float3 q,thread const Pet &a) {
+    float nearSide=q.y>0?1.f:-1.f;
+    q.y=abs(q.y);
+    float flick=arc(fmod(a.t+0.28f*nearSide,4.18f),1.42f,0.12f);
+    float flop=nearSide*(0.65f*a.play*sin(a.bank-0.75f)+a.tilt);
+    float active=1-a.sleep;
+    float dream=fmod(a.sleepTime+nearSide*0.21f,5.22f);
+    float twitch=a.sleep*(arc(dream,2.36f,0.135f)-0.52f*arc(dream,2.59f,0.12f));
+    q.z-=active*(0.88f*flick+nearSide*0.48f+flop)+1.8f*twitch;
+    flick=flick*active+1.33f*twitch;
+    
+    if(a.dog>0.5f && nearSide>0.f) {
+        // Soft folded ear, anchored at the temple with its tip over the cheek.
+        q-=float3(2.15f-a.sprint*2.3f,20.55f,5.68f+a.ear*2.12f);
+        q.xz=rot(q.xz,0.46f+0.43f*a.sprint+a.ear*0.18f+0.12f*flick);
+        q.yz=rot(q.yz,-0.32f+flop*0.41f-0.17f*flick);
+    } else {
+        q-=float3(-1.62f,14.36f,14.82f+1.21f*a.dog);
+        q.xz=rot(q.xz,-a.earTilt-0.11f*a.sprint);
+        q.yz=rot(q.yz,0.43f+0.08f*a.dog+0.05f*sin(a.t*2.4f)+0.19f*flick+0.12f*flop);
+    }
+    return q;
+}
+// Eye coordinates are tangent to the cheek. The pupil and eyelids follow
+// the facial surface even at profile angles, with almost no protrusion.
+float2 eyePlane(float3 w, float dog) {
+    return float2((w.y-9.86f+dog*0.37f)*0.93f-(w.x-15.3f)*0.36f, w.z-0.02f);
+}
+float2 field(float3 p,thread const Pet &a) {
+    float dog=a.dog;
+    float belly=egg(p-a.rump,float3(14.1f,13.65f,13.1f));
+    belly=soft(belly,egg(p-a.chest,float3(14.5f,13.4f,13.84f)),8.6f);
+    float3 center=(a.rump+a.chest)*0.5f;
+    belly=soft(belly,egg(p-center,float3(18.5f,13.35f,12.32f)),4.4f);
+    float2 d=float2(belly,0);
+    if(p.z<44.0f || d.x>3.f) {
+        for(int i=0;i<4;i++) {
+            Limb k=a.foot[i];
+            float leg=tube(p,k.shoulder,k.knee,i<2?6.15f:7.77f,i<2?4.94f:6.17f);
+            leg=soft(leg,tube(p,k.knee,k.ankle,4.65f,3.96f),1.75f);
+            leg=soft(leg,tube(p,k.ankle,k.toe,4.05f,3.78f),1.22f);
+            float3 toeSpace=banked(p-k.toe,-k.bank);
+            float paw=egg(toeSpace,float3(5.52f,4.85f,4.22f));
+            float3 pads=float3(toeSpace.x,abs(toeSpace.y),toeSpace.z);
+            float pad=egg(pads-float3(2.91f,2.34f,-0.47f),float3(2.84f,2.35f,3.05f));
+            paw=soft(paw,pad,0.58f);
+            float limb=soft(leg,paw,2.12f);
+            float id=paw<leg+0.55f?2.f:0.f;
+            if(a.play>0.f && toeSpace.z < -2.f) {
+                float bean=length((toeSpace.xy-float2(-1.24f,0))/float2(1.69f,2.13f));
+                float toes=min(length(pads.xy-float2(1.56f,1.91f)),length(pads.xy-float2(2.37f,0.f)));
+                if(min(bean,toes)<0.98f) id=9.f;
+            }
+            joinShape(d,limb,id,4.05f);
+        }
+    }
+    if(p.x<3.f || d.x>3.f || a.sleep>0) {
+        float f=1000.f;
+        for(int i=0;i<8;i++){
+            float ra=(4.35f+0.64f*sin(0.39f*i)-0.025f*i)+dog*(1.08f+0.17f*i);
+            float rb=(4.35f+0.64f*sin(0.39f*(i+1))-0.025f*(i+1))+dog*(1.08f+0.17f*(i+1));
+            f=soft(f,tube(p,a.tail[i],a.tail[i+1],ra,rb),0.48f);
+        }
+        joinShape(d,f,distance(p,a.tail[8])<8.65f+dog*2.5f?2.f:10.f,1.7f);
+    }
+    float3 q=headSpace(p,a);
+    if(length(q)>36.f && d.x<4.f)return d;
+    float3 w=q;w.y=abs(w.y);
+    float skull=egg(q-float3(-0.75f,0,1.27f),float3(18.05f,21.2f,16.73f));
+    float cheeks=egg(q-float3(2.27f,0,-4.28f),float3(15.96f,22.96f-dog*0.52f,11.54f));
+    skull=soft(skull,cheeks,4.9f);
+    float2 patch=eyePlane(w,dog)/float2(4.47f,4.89f);
+    skull-=0.41f*saturate(1-dot(patch,patch))*smoothstep(8.f,12.f,w.x)*(1-a.shut);
+    joinShape(d,skull,1,5.15f);
+    float3 ear=earSpace(q,a);
+    if(dog>0.5f && q.y>0){
+        // Broad at the fold, narrower at the swinging tip.
+        float3 tip=ear-float3(0.45f,0,1.25f);
+        tip.x+=0.09f*tip.z;
+        tip.y+=0.0045f*tip.z*tip.z;
+        tip.x*=clamp(1.f-0.033f*tip.z,0.78f,1.39f);
+        float flap=egg(tip,float3(8.7f,5.85f,12.8f));
+        float fold=egg(tip-float3(0.f,-0.86f,4.f),float3(8.21f,5.52f,7.37f));
+        joinShape(d,soft(flap,fold,2.9f)*0.90f,3,1.24f);
+    } else {
+        float radius=clamp(8.22f+dog*1.52f-0.458f*ear.z,2.36f,10.05f);
+        float edge=length(ear.xy*float2(1.39f,1.f))-radius;
+        float top=ear.z-(10.8f+dog*0.32f);
+        float tri=max(-8.f-ear.z,-soft(-edge,-top,5.05f+dog*1.25f));
+        joinShape(d,tri*0.77f,4,2.94f);
+    }
+    float muzzle=egg(w-float3(14.35f+dog*0.86f,2.9f,-5.46f),float3(5.0f+dog*0.76f,6.42f,5.46f+0.41f*dog));
+    joinShape(d,muzzle,1,2.64f);
+    float3 noseP=q-float3(19.35f+dog*1.6f,0,-3.15f);
+    noseP.y*=clamp(1-0.145f*noseP.z,0.65f,1.44f);
+    shape(d,egg(noseP,float3(1.19f+dog*0.55f,1.98f+dog*1.01f,1.24f+dog*0.79f)),5);
+    if(a.smile>0.05f)shape(d,egg(q-float3(20.04f,0.22f,-7.52f),float3(1.82f,2.31f,3.88f*a.smile)),8);
+    return d;
+}
+float grain(float3 p) {
+    p=fract(p*float3(0.1031f,0.1030f,0.0973f));p+=dot(p,p.yzx+33.33f);
+    return fract((p.x+p.y)*p.z);
+}
+float3 shadePet(float3 p, float3 n, float id, float3 view, float3 key, float3 fill,
+                thread const Pet &a, float variant) {
+    float3 q=headSpace(p,a);
+    float3 w=q; w.y=abs(w.y);
+    bool dog=a.dog>0.5f;
+    float3 coat=dog ? float3(0.948f,0.622f,0.274f):float3(0.179f,0.184f,0.256f);
+    if(variant==1)coat=dog ? float3(0.583f,0.349f,0.244f):float3(0.974f,0.584f,0.232f);
+    if(variant==2)coat=dog ? float3(0.363f,0.36f,0.445f):float3(0.571f,0.66f,0.774f);
+    if(variant==3)coat=dog ? float3(0.935f,0.771f,0.562f):float3(0.84f,0.685f,0.568f);
+    float3 spot=coat*float3(0.82f,0.654f,0.563f);
+    float3 ivory=float3(1,0.970f,0.895f);
+    float3 under=dog ? float3(1,0.956f,0.857f):ivory;
+    float3 paint=coat;
+    if(id==0){
+        float3 bellyAxis=(a.rump+a.chest)*0.5f;
+        float3 tum=banked(p-bellyAxis,-(a.rear+a.chestTurn)*0.5f);
+        float patch=length(tum.xy/float2(13.8f,8.52f));
+        paint=mix(paint,under,(1-smoothstep(0.92f,1.1f,patch))*(1-smoothstep(-7.f,-4.f,tum.z)));
+
+        if(dog){
+            float saddle=length((p-a.rump-float3(4,0,12))/float3(13.5f,15,11.f));
+            paint=mix(paint,mix(coat,spot,0.56f),1-smoothstep(0.965f,1.025f,saddle));
+        } else {
+            float saddle=p.x+6.f+0.025f*p.y*p.y;
+            float bars=min(abs(saddle)-1.65f,abs(saddle+7.f)-1.38f);
+            float ends=abs(p.y)+0.04f*abs(p.x+6.f);
+            float stripes=(1-smoothstep(-0.27f,0.38f,bars+0.0068f*ends*ends))*smoothstep(20.5f,23.6f,p.z);
+            float3 stripe=variant==1 ? float3(0.756f,0.324f,0.135f) : coat*0.67f;
+            paint=mix(paint,stripe,stripes*(variant==0?0.55f:0.86f));
+        }
+    }
+    if(id==1){
+        float front=smoothstep(2.5f,6.5f,w.x);
+        float muzzleLine=length((w.yz-float2(1.37f,-8.3f))/float2(8.55f,7.16f));
+        float bib=(1-smoothstep(0.96f,1.05f,muzzleLine))*smoothstep(7.58f,12.69f,w.x);
+        float blaze=1-smoothstep(3.21f,4.12f,w.y+0.10f*w.z-0.92f*cos(0.33f*w.z+0.7f));
+        blaze*=smoothstep(-6.f,-2.f,w.z)*(1-smoothstep(13.85f,15.47f,w.z+0.23f*w.y*w.y));
+        paint=mix(coat,under,max(bib,dog ? blaze : 0.f)*front);
+        if(dog) {
+            float lift=0.41f*sin(a.t*2.f+q.y*0.15f)*(1-a.pace)+a.h*0.55f;
+            float brow=length(rot(w.yz-float2(10.94f,7.44f+lift),0.23f)/float2(2.8f,1.57f));
+            paint=mix(paint,under,(1-smoothstep(0.82f,1.1f,brow))*front);
+        } else {
+            float brow=length(rot(w.yz-float2(5.31f,13.60f),-0.36f)/float2(1.42f,4.22f));
+            float stripe=1-smoothstep(0.81f,1.11f,min(brow,length((w.yz-float2(0,12.25f))/float2(1.52f,4.45f))));
+            float3 stripeTone=variant==1 ? float3(0.747f,0.351f,0.125f) : coat*0.58f;
+            paint=mix(paint,stripeTone,stripe*front*(variant==0 ? 0.27f:0.82f));
+        }
+        float blush=length((w.yz-float2(15.06f,-4.49f))/float2(3.6f,1.77f));
+        paint=mix(paint,float3(1,0.58f,0.52f),0.45f*(1-smoothstep(0.37f,1.32f,blush))*front);
+        // Low-profile glossy eyes. Retain the same blink, glance and sleep signals.
+        float2 e=eyePlane(w,a.dog);
+        if(w.x>8.f && abs(e.x)<6.3f && abs(e.y)<6.3f) {
+            float closed=smoothstep(0.15f,0.94f,a.shut);
+            float2 size=float2(4.53f,4.73f)-float2(0.15f,0.17f)*a.dog;
+            float2 eyeUV=float2(e.x,(e.y+0.48f*closed)/max(0.055f,1-closed));
+            float edge=length(eyeUV/size);
+            if(edge<1.11f && closed<0.94f) {
+                float2 pupil=(eyeUV+float2(0.22f+0.69f*a.look,-0.12f+0.32f*a.h-0.16f*sin(1.68f*a.t)))/size;
+                float r=length(pupil);
+                float3 coffee=dog ? float3(0.187f,0.095f,0.092f):float3(0.096f,0.068f,0.124f);
+                float3 rim=dog ? ivory:float3(1.f,0.803f,0.452f);
+                float3 eye=coffee+float3(0.37f,0.184f,0.068f)*smoothstep(0.08f,0.81f,r)*saturate(-pupil.y+0.10f);
+                eye=mix(eye,rim,smoothstep(0.743f,0.84f,r));
+                eye+=float3(0.131f,0.114f,0.143f)*smoothstep(0.16f,0.76f,pupil.y)*(1-smoothstep(0.43f,0.88f,r));
+                float2 spark=eyeUV-float2(q.y>0.f ? 1.03f:-1.03f,1.54f);
+                eye=mix(eye,float3(1.f,0.995f,0.965f),1-smoothstep(0.77f,1.25f,length(spark)));
+                eye+=0.58f*(1-smoothstep(0.21f,0.58f,length(eyeUV+float2(q.y>0.f?1.47f:-1.47f,1.42f))));
+                eye=mix(eye,coffee,smoothstep(0.96f,1.092f,edge));
+                return mix(saturate(eye),paint,smoothstep(0.99f,1.1f,edge));
+            }
+            float lid=abs(e.y+0.93f-0.068f*e.x*e.x);
+            float mask=(1-smoothstep(0.41f,0.98f,lid))*(1-smoothstep(3.15f,4.18f,abs(e.x)))*smoothstep(0.67f,0.98f,closed);
+            paint=mix(paint,(!dog&&variant==0)?ivory:float3(0.23f,0.117f,0.14f),mask);
+        }
+    }
+    if(id==0) {
+        float3 chest=p-a.chest-float3(12.9f,0,-5.06f);
+        float bib=1-smoothstep(0.12f,1.22f,length(chest/float3(7.4f,9.4f,8.4f)));
+        paint=mix(paint,under,bib*(1-a.play)*(1-a.sleep)*(dog?0.40f:0.13f));
+    }
+    if(id==2)paint=under;
+    if(id==3){
+        float3 fold=earSpace(q,a);
+        float f=smoothstep(-9.f,9.f,fold.z);
+        paint=spot*(0.91f+0.17f*f);
+    }
+    if(id==4){
+        float3 ear=earSpace(q,a);
+        float inset=abs(ear.y)+0.33f*ear.z;
+        float inner=(1-smoothstep(4.13f,4.94f,inset))*smoothstep(-0.28f,1.24f,ear.z-0.117f*ear.y*ear.y)*smoothstep(1.54f,2.3f,ear.x);
+        float3 rose=mix(float3(0.943f,0.498f,0.511f),float3(1,0.738f,0.639f),smoothstep(0.f,9.f,ear.z));
+        paint=mix(paint,dog ? float3(1.f,0.751f,0.485f):rose,inner);
+    }
+    if(id==5)paint=dog ? float3(0.238f,0.128f,0.115f):float3(0.972f,0.469f,0.512f);
+    if(id==9)paint=float3(0.995f,0.559f,0.553f);
+    if(id==8)paint=float3(1,0.415f,0.466f);
+    float3 lightH=normalize(key+view);
+    float facing=saturate(dot(n,view));
+
+    float ao=1.f;
+    ao-=0.19f*saturate(1-field(p+2.0f*n,a).x/2.0f);
+    ao-=0.18f*saturate(1-field(p+6.2f*n,a).x/6.2f);
+    ao-=0.12f*saturate(1-field(p+11.f*n,a).x/11.f);
+    float occ=field(p+key*7.0f+n*0.6f,a).x;
+    float direct=smoothstep(-0.8f,3.7f,occ);
+    float diff=0.5f+0.5f*dot(n,key);
+    float sky=0.5f+0.5f*n.z;
+    float3 lighting=float3(0.652f,0.608f,0.643f)+0.175f*sky+
+         float3(0.33f,0.317f,0.294f)*diff*(0.55f+0.45f*direct);
+    float3 reflected=float3(0.09f,0.088f,0.115f)*pow(saturate(dot(n,fill)),2.0f);
+    float velvet=pow(1.f-facing,2.18f)*0.185f;
+    float3 fuzz=float3(1,0.88f,0.77f)*velvet*(0.2f+0.8f*sky);
+    // Matte microfibre, fixed to the fur. Eye catchlights and nose stay glossy.
+    float3 fur=(id==1 || id==4 || id==3) ? q : p;
+    float f=grain(floor(fur*float3(3.4f,3.6f,2.28f)));
+    float edgeGloss=pow(saturate(dot(n,key)*0.78f+0.32f),4.f);
+    fuzz+=float3(0.063f,0.048f,0.035f)*edgeGloss*(1-facing);
+    float spec=pow(saturate(dot(n,lightH)),id==5?26.f:8.f)*(id==5?0.27f:0.021f);
+    float3 lit=(paint*lighting+reflected+spec+fuzz)*ao;
+    if(id==1 && !dog && w.x>4.f) {
+        // Short flecks remain legible on a tiny desktop without crossing the eye.
+        float2 whisker=float2(w.y-16.95f,w.z+5.41f);
+        float marks=min(length(rot(whisker-float2(0.f,1.47f),-0.26f)/float2(2.25f,0.46f)),
+                        length(rot(whisker+float2(0.11f,0.63f),0.1f)/float2(1.97f,0.46f)));
+        lit=mix(lit,variant==0 ? ivory:spot,0.68f*(1-smoothstep(0.55f,1.2f,marks)));
+    }
+    lit*=1+0.058f*(f-0.5f);
+    if(id==5 || id==8)lit+=float3(0.083f,0.053f,0.047f)*pow(saturate(dot(n,lightH)),5.f);
+    if(id==1 && w.x>15.f && w.z>-9.9f && w.z<0.f && w.y<6) {
+        float mu=abs(w.z+6.13f+a.dog*0.57f-0.258f*(w.y-1.72f)*(w.y-1.72f));
+        float lip=(1-smoothstep(0.29f,0.73f,mu))*(1-smoothstep(3.25f,4.02f,w.y));
+        float bridge=(1-smoothstep(0.26f,0.66f,w.y))*smoothstep(-5.65f-a.dog*0.57f,-5.21f-a.dog*0.57f,w.z)*(1-smoothstep(-3.8f,-3.4f,w.z));
+        lit=mix(lit,float3(0.284f,0.146f,0.166f),max(bridge,lip));
+    }
+    return saturate(lit);
+}
+float segmentDistance(float2 q,float2 a,float2 b) {
+    float2 v=b-a;
+    return length(q-a-v*saturate(dot(q-a,v)/dot(v,v)));
+}
+// A pair of small, rounded Zs. The bright rim keeps the marks legible
+// above both pale windows and dark desktops without a background panel.
+float4 drawDream(float4 base, float2 uv, thread const Pet &a, float pixel) {
+    float fade=smoothstep(0.73f,1.f,a.sleep);
+    for(int i=0;i<2;i++){
+        float stamp=a.sleepTime/3.42f-0.45f*i;
+        if(stamp<0.f)continue;
+        float f=fract(stamp);
+        float alpha=fade*smoothstep(0.f,0.21f,f)*(1.f-smoothstep(0.63f,0.97f,f));
+        float2 position=float2(a.faceDir*(-9.7f-13.7f*f+0.95f*sin(f*6.28f)),43.4f+18.6f*f);
+        float2 q=rot(uv-position,a.faceDir*(0.17f-0.28f*f));
+        float h=2.0f+1.33f*f;
+        float d=min(segmentDistance(q,float2(-h,h),float2(h,h)),
+                    min(segmentDistance(q,float2(h,h),float2(-h,-h)),
+                        segmentDistance(q,float2(-h,-h),float2(h,-h))));
+        float edge=max(0.22f,pixel*0.58f);
+        float inside=1.f-smoothstep(0.86f-edge,0.86f+edge,d);
+        float outline=1.f-smoothstep(1.71f-edge,1.71f+edge,d);
+        float3 ink=mix(float3(1.f,0.986f,0.964f),float3(0.35f,0.32f,0.55f),inside);
+        base=mix(base,float4(ink,1.f),alpha*outline);
+    }
+    return base;
+}
+kernel void petMain(texture2d<float, access::write> tex [[texture(0)]],
+                    constant Input& ctl [[buffer(0)]],
+                    constant float4& steering [[buffer(1)]],
+                    constant float4& detail [[buffer(2)]],
+                    constant float4& pounce [[buffer(3)]],
+                    uint2 gid [[thread_position_in_grid]]) {
+    if(gid.x>=tex.get_width()||gid.y>=tex.get_height())return;
+    Pet a=rig(ctl,steering,detail,pounce);
+    float turn=ctl.motion.x;
+    // Curl towards the nearer flank. Hold the sleep side through wake.
+    float sleepYaw = a.faceDir>0.f ? 0.23f : 2.91159265f;
+    float angle=turn+atan2(sin(sleepYaw-turn),cos(sleepYaw-turn))*ctl.action.w;
+    float flank=a.faceDir>0.f ? 0.89f:2.25159265f;
+    float delta=flank-ctl.style.z;
+    float yawWeight=smoothstep(0.f,0.28f,min(a.phase,1.f-a.phase));
+    angle+=clamp(atan2(sin(delta),cos(delta)),-0.91f,0.91f)*yawWeight*0.81f;
+    // A slight three-quarter turn separates the two wrists at desktop scale.
+    float pounceView=pounce.y*smoothstep(0.025f,0.19f,pounce.x)*(1-smoothstep(0.50f,0.955f,pounce.x));
+    angle+=0.294f*cos(angle)*pounceView*(1-smoothstep(0.f,0.38f,abs(sin(angle))));
+    float el=0.294f+0.131f*a.sleep+0.19f*a.play;
+    float3 side=float3(cos(angle),-sin(angle),0);
+    float3 depth=float3(sin(angle),cos(angle),0);
+    float3 view=depth*cos(el)+float3(0,0,sin(el));
+    float3 up=cross(side,view);
+    float2 keyXY=float2(-0.56f,0.81f);
+    float2 fillXY=float2(0.87f,0.45f);
+    float3 key=normalize(side*keyXY.x+up*keyXY.y+view*0.49f);
+    float3 fill=normalize(side*fillXY.x+up*fillXY.y-view*0.45f);
+    float pixel=100.f/float(tex.get_width());
+    float2 xy=(float2(gid)+0.5f)*pixel-detail.xy;
+    float2 uv=float2(xy.x-50.f,72.f-xy.y);
+    float2 ground=uv;
+    float3 origin=side*uv.x+up*uv.y;
+    float t=72.f;
+    float2 hit;
+    float3 p;
+    float nearest=100.f;
+    const float eps=0.095f;
+    bool found=false;
+    for(int i=0;i<86;i++) {
+        p=origin+view*t;
+        hit=field(p,a);
+        nearest=min(nearest,hit.x);
+        if(hit.x<eps){found=true;break;}
+        t-=max(0.245f,hit.x*0.77f);
+        if(t < -58.f)break;
+    }
+    if(found) {
+        float3 n=0;
+        for(int j=0;j<4;j++) {
+            float3 v=float3((j==0||j==2)?1:-1,(j<2)?-1:1,(j==0||j==3)?-1:1);
+            n+=v*field(p+v*0.105f,a).x;
+        }
+        n=normalize(n+float3(0,0,0.00001f));
+        float3 col=shadePet(p,n,hit.y,view,key,fill,a,ctl.style.y);
+        tex.write(float4(col,1),gid);
+    } else {
+        float2 sh=ground/float2(22+7*abs(cos(angle)),6+5*abs(sin(angle))+4.f*a.sleep);
+        float opacity=0.21f*exp(-dot(sh,sh)*1.88f)*(1.f+0.38f*a.play);
+        if(a.play>0) {
+            float3 basePoint=float3(a.head.xy,0);
+            float2 delta=(ground-float2(dot(side,basePoint),dot(up,basePoint)))/float2(15.3f,6.1f);
+            opacity+=0.19f*a.play*exp(-1.78f*dot(delta,delta));
+        }
+        for(int i=0;i<4;i++){
+            float3 toe=a.foot[i].toe;
+            float2 dr=(ground-float2(dot(side,toe),dot(up,float3(toe.xy,0))))/float2(6,2.6f);
+            opacity+=0.195f*exp(-1.72f*dot(dr,dr))*saturate(1-(toe.z-4.f)/6.f)*(1-a.sleep*(i<2 ? 0.20f:1.f));
+        }
+        float outline=(1.f-smoothstep(0.83f,1.35f+0.35f*pixel,nearest))*0.91f;
+        float4 base=float4(0.205f,0.109f,0.136f,1.f)*min(0.43f,opacity);
+        float4 result=mix(base,float4(1.f,0.985f,0.965f,1.f),outline);
+        if(pounce.x>=0.32f && pounce.x<0.57f && pounce.y>0.f) {
+            // The short ink marks originate at the landing toe, in screen
+            // space. Draw only outside the silhouette, with a pale keyline.
+            float k=(pounce.x-0.32f)*4.f;
+            float opacityP=pounce.y*(1-smoothstep(0.34f,1.f,k));
+            float2 at=float2(dot(side,a.foot[0].toe),dot(up,a.foot[0].toe));
+            float2 other=float2(dot(side,a.foot[1].toe),dot(up,a.foot[1].toe));
+            float2 tip=abs(at.x)>abs(other.x)?at:other;
+            float2 q=float2((uv.x-tip.x)*sign(cos(angle)),uv.y-tip.y);
+            float m=100.f;
+            for(int j=-1;j<=1;j++) {
+                float2 rel=rot(q,-0.87f*float(j));
+                float start=5.98f+1.5f*k;
+                float2 d=float2(rel.x-clamp(rel.x,start,start+2.55f-1.7f*k),rel.y);
+                m=min(m,length(d));
+            }
+            float w=max(0.19f,pixel*0.58f);
+            float3 tint=mix(float3(0.23f,0.14f,0.14f),float3(1,0.975f,0.88f),smoothstep(0.66f-w,0.66f+w,m));
+            float coverage=opacityP*(1-smoothstep(1.18f-w,1.18f+w,m));
+            result=mix(result,float4(tint,1),coverage);
+        }
+        if(a.sleep>0.73f && uv.y>37.f)result=drawDream(result,uv,a,pixel);
+        tex.write(result,gid);
+    }
+}

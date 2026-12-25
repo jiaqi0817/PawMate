@@ -1,0 +1,10 @@
+.DS_Store
+.build/
+*.app/
+release/
+release-assets/
+__pycache__/
+.env*
+*.p12
+*.pem
+*.key
