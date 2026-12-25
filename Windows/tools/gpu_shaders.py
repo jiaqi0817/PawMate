@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MAC = ROOT.parents[1] / '形象优化/爪印伙伴-0.18.0'
+MAC = ROOT.parent / 'macOS'
 
 VERTEX = """#version 330 core
 void main() {

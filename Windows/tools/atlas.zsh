@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "${0:A:h}/.."
 root="$PWD"
-m="$root/../../形象优化/爪印伙伴-0.18.0"
+m="$root/../macOS"
 mkdir -p assets/atlas .build/art
 swiftc -O -swift-version 5 "$m"/Sources/{Tiger,PetRenderer,Steering,ScrollRoll}.swift tools/Atlas.swift -o .build/art/frames
 for id in {0..13};do

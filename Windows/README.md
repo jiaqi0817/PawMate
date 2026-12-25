@@ -28,5 +28,5 @@
 
 ## 本机重建
 
-从工程根目录运行 `zsh tools/bootstrap.zsh`、`zsh tools/build.zsh`、`zsh tools/pack.zsh`。首次构建需要网络下载固定版本工具并核对 SHA-256。源代码在 src，安装配置在 installer.nsi，运行素材在 assets，发布文件在 release。预生成的着色器和素材已随工程保存。只有重导图形时才需要同级的 Mac 0.18.0 工程和独立站素材。
+从工程根目录运行 `zsh tools/bootstrap.zsh`、`zsh tools/build.zsh`、`zsh tools/pack.zsh`。首次构建需要网络下载固定版本工具并核对 SHA-256。源代码在 src，安装配置在 installer.nsi，运行素材在 assets，发布文件在 release。预生成的着色器和素材已随工程保存。重新生成着色器和动画请保留同一仓库中的 `../macOS/`，制作安装窗口请保留 `../artwork/`。
 

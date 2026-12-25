@@ -1,25 +1,63 @@
 # 爪印伙伴 · PawMate 🐾
 
-一款原生桌面鼠标伙伴，拥有 14 种外观。跟随光标、单击伸爪、双击扑拍、滚动打滚、静止打盹。无须账号或网络连接即可运行。
+把鼠标慢慢挪过桌面，小伙伴会迈着小步跟上。加快速度，它会甩着尾巴跑起来。停下来打字，它会悄悄让开。
 
-## 下载 / Download
+**PawMate** is a native desktop companion for macOS and Windows. Pick one of 14 looks, preview its moves and apply it to your desktop. Your pointer stays usable. The app runs offline without an account.
 
-前往本仓库的 Releases 获取 v0.18.0 内测版安装包和 SHA-256 校验值。
+![伙伴中心中的小熊猫和八张可选伙伴卡片](artwork/gallery.png)
 
-- macOS: Apple 芯片，macOS 14 及以上；本地签名，尚未经过 Apple 公证。
-- Windows: Windows 10/11 x64；尚未使用 Authenticode 签名。已在 Wine 环境验证，真实 Windows 硬件与驱动兼容性仍需测试。
+## 和它互动
 
-请核实下载来源，不要关闭操作系统的安全保护。
+| 你的操作 | 小伙伴的动作 |
+| --- | --- |
+| 轻移、加速、掉头 | 慢走、追跑、转身，尾巴随速度摆动 |
+| 单击、双击 | 立即伸爪，双击时接上双爪扑拍 |
+| 按住拖动文件 | 跟着图标移动，换方向时收爪换边 |
+| 滚动、静止片刻 | 打个滚，闲下来会趴着打盹 |
+| 键盘输入 | 暂时隐藏，明显移动鼠标后回来 |
 
-## 源码 / Source
+在菜单栏或通知区域点爪印，打开伙伴中心。选一张卡片，左右拖动模型看不同角度，试播动作后点「应用到桌面」。经典猫咪和小狗各有四种毛色，还能选三花猫、比熊犬、小熊猫、垂耳兔、雪狐和大熊猫。
 
-- [macOS](macOS/README.md)：Swift、Metal、原生窗口。Apple 芯片 Mac 上执行 `cd macOS && ./build.command`。
-- [Windows](Windows/README.md)：C++、OpenGL、NSIS；现有构建脚本面向 Apple 芯片 Mac 交叉编译，执行 `cd Windows && zsh tools/bootstrap.zsh && zsh tools/build.zsh && zsh tools/pack.zsh`。
+## Build
 
-部分历史版本对照测试依赖未包含的参考工程；正常构建不依赖它们。安装程序、开发缓存与历史存档不提交到源码仓库。
+此仓库提供 **0.18.0 内测版源码**。以下命令从仓库根目录开始，使用 Apple 芯片 Mac、Xcode 命令行工具和 Python 3。构建工具首次下载依赖时需要联网。
 
-## License / 许可
+### [macOS](macOS/README.md) · Swift & Metal
 
-项目自有源码采用 MIT License；第三方组件沿用原许可，例如 [libwebp notice](Windows/assets/libwebp.txt)。第三方工具与依赖不因本项目许可而改变授权。
+Apple Silicon, macOS 14 or later. Build the app, then optionally package it as a DMG.
 
-PawMate is a native desktop cursor companion for macOS and Windows. This is a beta release. Issues and contributions are welcome.
+```zsh
+cd macOS
+./build.command
+# Optional
+zsh Packaging/制作内测包.command
+```
+
+生成的应用位于 `macOS/爪印伙伴.app`，内测包在 `macOS/安装包/`。本地签名，尚未经过 Apple 公证。
+
+### [Windows](Windows/README.md) · C++ & OpenGL
+
+Windows 10/11 x64. Cross-compile with LLVM-MinGW and package with NSIS on an Apple Silicon Mac.
+
+```zsh
+cd Windows
+zsh tools/bootstrap.zsh
+zsh tools/build.zsh
+zsh tools/pack.zsh
+```
+
+安装包输出到 `Windows/release/`。当前版本未使用 Authenticode 签名。已在 Wine 环境测试安装与卸载，真实 Windows 设备上的显卡、触控板与多屏表现仍需验证。
+
+### 验证 / Checks
+
+从仓库根目录运行以下命令，检查 Windows 着色器是否与 Metal 源码一致，并用模拟输入对比两端的动作。部分 macOS 历史版本对照测试需要单独的旧版工程，正常构建不依赖这些旧版。
+
+```zsh
+cd Windows
+python3 tools/gpu_shaders.py --check
+python3 tests/motion_compare.py
+```
+
+## License
+
+项目自有源码采用 [MIT License](LICENSE)。第三方组件沿用各自的许可，见 [libwebp](Windows/assets/libwebp.txt)。Windows 打包时也会附上所用 LLVM 工具链的许可文件。

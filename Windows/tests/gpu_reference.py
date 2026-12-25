@@ -5,7 +5,7 @@ import subprocess
 import os
 
 root=Path(__file__).resolve().parents[1]
-mac=root.parents[1]/'形象优化/爪印伙伴-0.18.0'
+mac=root.parent/'macOS'
 dest=root/'.build/gpu'
 for directory in ('Assets','mac','cache','tmp'):
     (dest/directory).mkdir(parents=True,exist_ok=True)

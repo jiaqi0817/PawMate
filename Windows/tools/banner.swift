@@ -3,7 +3,7 @@ import AppKit
 // Companion artwork for the native Windows installer.
 let width = 164, height = 314
 let out = ".build/"
-let petDir="../../独立站/public/assets/pets/"
+let petDir="../artwork/"
 let fm=FileManager.default
 let ink=0x36251F, copper=0xB04816, orange=0xFC6827, secondary=0x755D4E
 func color(_ x:Int, _ a:CGFloat=1) -> NSColor {

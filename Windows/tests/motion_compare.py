@@ -9,7 +9,7 @@ from collections import defaultdict
 import os
 import math, json, subprocess, sys
 root=Path(__file__).resolve().parent.parent
-mac=root/'../../形象优化/爪印伙伴-0.18.0'
+mac=root.parent/'macOS'
 work=root/'.build/motion'
 work.mkdir(parents=True,exist_ok=True)
 # Add --windows after sourcing tools/wine-env.zsh to run the x64 binary.
@@ -59,8 +59,7 @@ def gestures():
     # Pull stubs and setup from the stock Swift test. This keeps the reference
     # independent of the C++ implementation without launching NSApplication.
     macMain=mac/'.build/pounce-trace/main.swift'
-    if not macMain.is_file():
-        raise SystemExit('Run Tests/PounceTrace.command in the Mac project first.')
+    subprocess.run(['zsh', 'Tests/PounceTrace.command'], cwd=mac, check=True)
     swift=macMain.read_text()
     template=swift[:swift.index('    func check(_ value:')]
     stub=swift[swift.index('struct FileDrag {'):]
